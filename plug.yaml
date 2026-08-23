@@ -1,0 +1,32 @@
+name: ai-inline-complete
+requiredPermissions:
+  - fetch
+functions:
+  pageModified:
+    path: ./src/index.ts:pageModified
+    events:
+      - editor:pageModified
+  complete:
+    path: ./src/index.ts:complete
+    events:
+      - editor:complete
+  toggle:
+    path: ./src/index.ts:toggle
+    command:
+      name: "AI Inline Completion: Toggle"
+  trigger:
+    path: ./src/index.ts:trigger
+    command:
+      name: "AI Inline Completion: Trigger"
+      key: "Ctrl-Alt-Space"
+  accept:
+    path: ./src/index.ts:accept
+    command:
+      name: "AI Inline Completion: Accept"
+      key: "Tab"
+      priority: 20
+      disableInVim: true
+  dismiss:
+    path: ./src/index.ts:dismiss
+    command:
+      name: "AI Inline Completion: Dismiss"
