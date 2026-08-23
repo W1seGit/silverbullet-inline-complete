@@ -13,6 +13,9 @@ export async function generateCompletion(
   config: InlineCompleteConfig,
   signal?: AbortSignal,
 ): Promise<string> {
+  if (config.provider === "openai" && !config.baseUrl) {
+    return generateOpenAICompletion(request, config, signal);
+  }
   const models = builtinModels();
   let found = models.getModel(config.provider, config.model);
   if (!found && config.baseUrl && config.provider === "openai") {
@@ -56,6 +59,57 @@ export async function generateCompletion(
   });
   if (response.stopReason === "error") {
     throw new Error(response.errorMessage || "The model provider returned an unspecified error");
+  }
+  return sanitizeCompletion(rawText, request.before);
+}
+
+async function generateOpenAICompletion(
+  request: CompletionRequest,
+  config: InlineCompleteConfig,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (!config.apiKey) throw new Error("OpenAI API key is not configured");
+  const response = await fetch("https://api.openai.com/v1/responses", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${config.apiKey}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model: config.model,
+      instructions: [
+        "Continue the user's Markdown at the cursor.",
+        "Return only the exact text to insert: no quotes, explanation, or Markdown fence.",
+        "Prefer a short natural continuation. Do not repeat text before the cursor.",
+        "If no useful continuation is clear, return an empty response.",
+      ].join(" "),
+      input: `Page: ${request.pageName}\n\n<before>\n${request.before}\n</before>\n<cursor/>\n<after>\n${request.after}\n</after>`,
+      max_output_tokens: config.maxTokens,
+    }),
+    signal,
+  });
+  const payload = await response.json() as Record<string, any>;
+  if (!response.ok) {
+    const detail = payload?.error?.message || payload?.message || `HTTP ${response.status}`;
+    throw new Error(`OpenAI request failed: ${detail}`);
+  }
+  const rawText = typeof payload.output_text === "string"
+    ? payload.output_text
+    : Array.isArray(payload.output)
+      ? payload.output.flatMap((item: any) => Array.isArray(item?.content) ? item.content : [])
+        .filter((item: any) => item?.type === "output_text" && typeof item.text === "string")
+        .map((item: any) => item.text)
+        .join("")
+      : "";
+  console.info("[ai-inline-complete]", "raw OpenAI response", {
+    status: payload.status,
+    errorMessage: payload.error?.message,
+    incompleteReason: payload.incomplete_details?.reason,
+    rawTextCharacters: rawText.length,
+    usage: payload.usage,
+  });
+  if (payload.status === "failed") {
+    throw new Error(payload.error?.message || "OpenAI response failed");
   }
   return sanitizeCompletion(rawText, request.before);
 }
