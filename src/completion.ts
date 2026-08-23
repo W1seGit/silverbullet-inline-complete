@@ -69,6 +69,37 @@ async function generateOpenAICompletion(
   signal?: AbortSignal,
 ): Promise<string> {
   if (!config.apiKey) throw new Error("OpenAI API key is not configured");
+  const first = await requestOpenAICompletion(request, config, Math.max(config.maxTokens, 96), signal);
+  let payload = first.payload;
+  let rawText = openAIResponseText(payload);
+  if (!rawText && payload.status === "incomplete" && payload.incomplete_details?.reason === "max_output_tokens") {
+    console.info("[ai-inline-complete]", "retrying OpenAI response with larger output budget", {
+      firstMaxOutputTokens: Math.max(config.maxTokens, 96),
+      retryMaxOutputTokens: Math.max(config.maxTokens * 3, 256),
+    });
+    const retry = await requestOpenAICompletion(request, config, Math.max(config.maxTokens * 3, 256), signal);
+    payload = retry.payload;
+    rawText = openAIResponseText(payload);
+  }
+  console.info("[ai-inline-complete]", "raw OpenAI response", {
+    status: payload.status,
+    errorMessage: payload.error?.message,
+    incompleteReason: payload.incomplete_details?.reason,
+    rawTextCharacters: rawText.length,
+    usage: payload.usage,
+  });
+  if (payload.status === "failed") {
+    throw new Error(payload.error?.message || "OpenAI response failed");
+  }
+  return sanitizeCompletion(rawText, request.before);
+}
+
+async function requestOpenAICompletion(
+  request: CompletionRequest,
+  config: InlineCompleteConfig,
+  maxOutputTokens: number,
+  signal?: AbortSignal,
+): Promise<{ payload: Record<string, any> }> {
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
     headers: {
@@ -84,7 +115,9 @@ async function generateOpenAICompletion(
         "If no useful continuation is clear, return an empty response.",
       ].join(" "),
       input: `Page: ${request.pageName}\n\n<before>\n${request.before}\n</before>\n<cursor/>\n<after>\n${request.after}\n</after>`,
-      max_output_tokens: config.maxTokens,
+      max_output_tokens: maxOutputTokens,
+      reasoning: { effort: "none" },
+      text: { verbosity: "low" },
     }),
     signal,
   });
@@ -93,7 +126,11 @@ async function generateOpenAICompletion(
     const detail = payload?.error?.message || payload?.message || `HTTP ${response.status}`;
     throw new Error(`OpenAI request failed: ${detail}`);
   }
-  const rawText = typeof payload.output_text === "string"
+  return { payload };
+}
+
+function openAIResponseText(payload: Record<string, any>): string {
+  return typeof payload.output_text === "string"
     ? payload.output_text
     : Array.isArray(payload.output)
       ? payload.output.flatMap((item: any) => Array.isArray(item?.content) ? item.content : [])
@@ -101,17 +138,6 @@ async function generateOpenAICompletion(
         .map((item: any) => item.text)
         .join("")
       : "";
-  console.info("[ai-inline-complete]", "raw OpenAI response", {
-    status: payload.status,
-    errorMessage: payload.error?.message,
-    incompleteReason: payload.incomplete_details?.reason,
-    rawTextCharacters: rawText.length,
-    usage: payload.usage,
-  });
-  if (payload.status === "failed") {
-    throw new Error(payload.error?.message || "OpenAI response failed");
-  }
-  return sanitizeCompletion(rawText, request.before);
 }
 
 export function sanitizeCompletion(value: string, before: string): string {
