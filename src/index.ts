@@ -47,7 +47,7 @@ async function createSuggestion(currentGeneration: number, notifyErrors: boolean
       syscall("editor.getCurrentPage") as Promise<string>,
     ]);
     const before = text.slice(Math.max(0, cursor - resolved.contextCharacters), cursor);
-    if (before.trim().length < resolved.minPrefixCharacters) return;
+    if (!notifyErrors && before.trim().length < resolved.minPrefixCharacters) return;
     const after = text.slice(cursor, cursor + Math.floor(resolved.contextCharacters / 3));
     const snapshot = text.slice(0, cursor);
     controller = new AbortController();
