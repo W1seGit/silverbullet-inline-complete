@@ -46,7 +46,18 @@ export async function generateCompletion(
     temperature: config.temperature,
     signal,
   });
-  return sanitizeCompletion(contentText(response.content), request.before);
+  const rawText = contentText(response.content);
+  console.info("[ai-inline-complete]", "raw model response", {
+    stopReason: response.stopReason,
+    errorMessage: response.errorMessage,
+    rawTextCharacters: rawText.length,
+    contentTypes: response.content.map((item) => typeof item === "string" ? "text" : item.type),
+    usage: response.usage,
+  });
+  if (response.stopReason === "error") {
+    throw new Error(response.errorMessage || "The model provider returned an unspecified error");
+  }
+  return sanitizeCompletion(rawText, request.before);
 }
 
 export function sanitizeCompletion(value: string, before: string): string {
