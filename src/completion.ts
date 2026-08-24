@@ -13,9 +13,6 @@ export async function generateCompletion(
   config: InlineCompleteConfig,
   signal?: AbortSignal,
 ): Promise<string> {
-  if (config.provider === "openai" && !config.baseUrl) {
-    return generateOpenAICompletion(request, config, signal);
-  }
   const models = builtinModels();
   let found = models.getModel(config.provider, config.model);
   if (!found && config.baseUrl && config.provider === "openai") {
@@ -30,6 +27,12 @@ export async function generateCompletion(
   }
 
   const model: Model<Api> = config.baseUrl ? { ...found, baseUrl: config.baseUrl } : found;
+  if (model.api === "openai-responses" && config.provider === "openai" && !config.baseUrl) {
+    return generateOpenAICompletion(request, config, signal);
+  }
+  if (model.api === "openai-completions") {
+    return generateOpenAICompatibleCompletion(request, config, model.baseUrl, signal);
+  }
   const context: Context = {
     systemPrompt: [
       "Continue the user's Markdown at the cursor.",
@@ -61,6 +64,88 @@ export async function generateCompletion(
     throw new Error(response.errorMessage || "The model provider returned an unspecified error");
   }
   return sanitizeCompletion(rawText, request.before);
+}
+
+async function generateOpenAICompatibleCompletion(
+  request: CompletionRequest,
+  config: InlineCompleteConfig,
+  baseUrl: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (!config.apiKey) throw new Error(`${config.provider} API key is not configured`);
+  const endpoint = `${baseUrl.replace(/\/$/, "")}/chat/completions`;
+  const makeRequest = async (maxTokens: number): Promise<Record<string, any>> => {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${config.apiKey}`,
+        "content-type": "application/json",
+        ...(config.provider === "openrouter" ? {
+          "HTTP-Referer": "http://localhost/silverbullet-inline-complete",
+          "X-Title": "SilverBullet Inline Complete",
+        } : {}),
+      },
+      body: JSON.stringify({
+        model: config.model,
+        messages: [
+          {
+            role: "system",
+            content: [
+              "Continue the user's Markdown at the cursor.",
+              "Return only the exact text to insert: no quotes, explanation, or Markdown fence.",
+              "Prefer a short natural continuation. Do not repeat text before the cursor.",
+              "If no useful continuation is clear, return an empty response.",
+            ].join(" "),
+          },
+          {
+            role: "user",
+            content: `Page: ${request.pageName}\n\n<before>\n${request.before}\n</before>\n<cursor/>\n<after>\n${request.after}\n</after>`,
+          },
+        ],
+        max_tokens: maxTokens,
+        temperature: config.temperature,
+        ...(config.provider === "openrouter" ? { reasoning: { enabled: false } } : {}),
+      }),
+      signal,
+    });
+    const payload = await response.json() as Record<string, any>;
+    if (!response.ok) {
+      const detail = payload?.error?.message || payload?.message || `HTTP ${response.status}`;
+      throw new Error(`${config.provider} request failed: ${detail}`);
+    }
+    return payload;
+  };
+
+  let payload = await makeRequest(Math.max(config.maxTokens, 96));
+  let rawText = chatCompletionText(payload);
+  const firstFinishReason = payload?.choices?.[0]?.finish_reason;
+  if (!rawText && firstFinishReason === "length") {
+    console.info("[ai-inline-complete]", "retrying compatible response with larger output budget", {
+      provider: config.provider,
+      retryMaxOutputTokens: Math.max(config.maxTokens * 3, 256),
+    });
+    payload = await makeRequest(Math.max(config.maxTokens * 3, 256));
+    rawText = chatCompletionText(payload);
+  }
+  console.info("[ai-inline-complete]", "raw compatible model response", {
+    provider: config.provider,
+    finishReason: payload?.choices?.[0]?.finish_reason,
+    rawTextCharacters: rawText.length,
+    hasReasoning: Boolean(payload?.choices?.[0]?.message?.reasoning),
+    usage: payload.usage,
+  });
+  return sanitizeCompletion(rawText, request.before);
+}
+
+function chatCompletionText(payload: Record<string, any>): string {
+  const content = payload?.choices?.[0]?.message?.content;
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.filter((item: any) => item?.type === "text" && typeof item.text === "string")
+      .map((item: any) => item.text)
+      .join("");
+  }
+  return "";
 }
 
 async function generateOpenAICompletion(
